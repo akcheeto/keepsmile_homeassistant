@@ -31,7 +31,7 @@ Add this repo to HACS as a custom repo.  Click through:
 
 ## Credits
 
-This fork is maintained by [@B0st0wn](https://github.com/B0st0wn).
+This fork is maintained by [aswinrajrp](https://github.com/aswinrajrp).
 
 Original integration by themooer1:
 
