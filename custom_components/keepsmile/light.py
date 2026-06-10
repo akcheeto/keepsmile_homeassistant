@@ -36,7 +36,7 @@ class BJLEDLight(RestoreEntity, LightEntity):
     ) -> None:
         self._instance = bjledinstance
         self._entry_id = entry_id
-        self._attr_supported_color_modes = {ColorMode.RGB}
+        self._attr_supported_color_modes = {ColorMode.RGBW}
         self._attr_supported_features = LightEntityFeature.EFFECT | LightEntityFeature.FLASH
         self._attr_brightness_step_pct = 10
         self._attr_name = name
@@ -76,6 +76,7 @@ class BJLEDLight(RestoreEntity, LightEntity):
     def supported_color_modes(self) -> int:
         """Flag supported color modes."""
         return self._attr_supported_color_modes
+        #return {self._instance.color_mode}
 
     @property
     def color_mode(self):
@@ -127,11 +128,20 @@ class BJLEDLight(RestoreEntity, LightEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         if not self.is_on:
             await self._instance.turn_on()
-                
+
+        if ATTR_RGBW_COLOR in kwargs:
+            r, g, b, w = kwargs[ATTR_RGBW_COLOR]
+            if w > 0 and r == 0 and g == 0 and b == 0:
+                # Pure white mode
+                await self._instance.set_white(w, brightness)
+            else:
+                # RGB mode (ignore w for now, or blend)
+                await self._instance.set_rgb_color((r, g, b), brightness)
+
         if ATTR_BRIGHTNESS in kwargs and kwargs[ATTR_BRIGHTNESS] != self.brightness:
             self._brightness = kwargs[ATTR_BRIGHTNESS]
             await self._instance.set_brightness_local(kwargs[ATTR_BRIGHTNESS])
-               
+
         if ATTR_RGB_COLOR in kwargs:
             if kwargs[ATTR_RGB_COLOR] != self.rgb_color:
                 self._effect = None

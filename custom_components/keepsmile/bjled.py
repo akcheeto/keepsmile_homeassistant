@@ -220,8 +220,10 @@ class BJLEDInstance:
         )
 
         self._compiler = profile.compiler()
-        
-        if RGBCommand in profile.supported_commands:
+
+        if WhiteCommand in profile.supported_commands and RGBCommand in profile.supported_commands:
+            self._color_mode = ColorMode.RGBW  # top panel: RGB + white
+        elif RGBCommand in profile.supported_commands:
             self._color_mode = ColorMode.RGB
         elif BrightnessCommand in profile.supported_commands:
             self._color_mode = ColorMode.BRIGHTNESS
@@ -326,6 +328,16 @@ class BJLEDInstance:
     @property
     def color_mode(self):
         return self._color_mode
+
+    @retry_bluetooth_connection_error
+    async def set_white(self, white: int, brightness: int | None = None):
+        """Set warm white channel (top panel only)."""
+        if brightness is None:
+            brightness = self._brightness if self._brightness else 254
+        self._brightness = brightness
+        self._state.update(WhiteCommand(white=white))
+        self._state.update(BrightnessCommand(brightness))
+        await self._write_state()
 
     @retry_bluetooth_connection_error
     async def set_rgb_color(self, rgb: Tuple[int, int, int], brightness: int | None = None):
