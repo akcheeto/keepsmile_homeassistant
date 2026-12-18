@@ -1,8 +1,5 @@
 {
-    "name": "Keepsmile LED",
-    "content_in_root": false,
-    "domains": ["keepsmile"],
-    "render_readme": true,
-    "homeassistant": "2023.11.0",
-    "hacs": "1.33.0"
+  "name": "Keepsmile LED",
+  "homeassistant": "2025.3.0",
+  "render_readme": true
 }

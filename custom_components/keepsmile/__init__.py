@@ -1,78 +1,60 @@
+"""Keepsmile Bluetooth LE lights."""
+
 from __future__ import annotations
 
-from typing import Any
-
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, Event
-from homeassistant.const import (
-    CONF_MAC,
-    EVENT_HOMEASSISTANT_STARTED,
-    EVENT_HOMEASSISTANT_STOP,
-)
-
-from .const import DOMAIN, CONF_RESET, CONF_DELAY
-from .bjled import BJLEDInstance
 import logging
 
-LOGGER = logging.getLogger(__name__)
-PLATFORMS = ["light"]
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_ADDRESS, CONF_NAME, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant
+
+from .const import CONF_COLOR_SCALE, CONF_DISCONNECT_DELAY, DEFAULT_DISCONNECT_DELAY
+from .device import SEND_EXCEPTIONS, KeepsmileDevice
+from .protocol import ColorScale
+
+_LOGGER = logging.getLogger(__name__)
+PLATFORMS = [Platform.LIGHT]
+
+type KeepsmileConfigEntry = ConfigEntry[KeepsmileDevice]
 
 
-def _entry_value(entry: ConfigEntry, key: str, default: Any) -> Any:
-    """Read a config value with options taking precedence, preserving falsy values."""
-    if key in entry.options:
-        return entry.options[key]
-    if key in entry.data:
-        return entry.data[key]
-    return default
-
-
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up from a config entry."""
-    reset = bool(_entry_value(entry, CONF_RESET, False))
-    delay = _entry_value(entry, CONF_DELAY, 0)
-    try:
-        delay = max(0, int(delay))
-    except (TypeError, ValueError):
-        delay = 0
-    LOGGER.debug("Config Reset data: %s and config delay data: %s", reset, delay)
-
-    instance = BJLEDInstance(entry.data[CONF_MAC], reset, delay, hass)
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = instance
+async def async_setup_entry(hass: HomeAssistant, entry: KeepsmileConfigEntry) -> bool:
+    device = KeepsmileDevice(
+        hass,
+        entry.data[CONF_ADDRESS],
+        entry.data.get(CONF_NAME) or entry.title,
+        ColorScale(entry.options.get(CONF_COLOR_SCALE, ColorScale.APP)),
+        int(entry.options.get(CONF_DISCONNECT_DELAY, DEFAULT_DISCONNECT_DELAY)),
+    )
+    entry.runtime_data = device
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    entry.async_on_unload(entry.add_update_listener(_async_reload))
 
-    async def _async_started(_event: Event) -> None:
-        """Warm up bluetooth connection after HA startup."""
-        await instance.warmup()
+    async def _stop(_event: Event) -> None:
+        await device.stop()
 
-    if hass.is_running:
-        hass.async_create_task(instance.warmup())
-    else:
-        entry.async_on_unload(
-            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _async_started)
-        )
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop))
 
-    async def _async_stop(event: Event) -> None:
-        """Close the connection."""
-        await instance.stop()
+    if int(entry.options.get(CONF_DISCONNECT_DELAY, DEFAULT_DISCONNECT_DELAY)) == 0:
+        # Connect early so the first command is instant. A light that is out of
+        # range is not an error here; the next command will try again.
+        async def _warm_up() -> None:
+            try:
+                await device.connect()
+            except SEND_EXCEPTIONS as err:
+                _LOGGER.debug("%s: start-up connect deferred: %s", device.name, err)
 
-    entry.async_on_unload(
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_stop)
-    )
+        entry.async_create_background_task(hass, _warm_up(), f"keepsmile connect {device.address}")
     return True
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        instance = hass.data[DOMAIN][entry.entry_id]
-        await instance.stop()
-    hass.data[DOMAIN].pop(entry.entry_id)
-    return unload_ok
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Handle options update."""
+async def async_unload_entry(hass: HomeAssistant, entry: KeepsmileConfigEntry) -> bool:
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        await entry.runtime_data.stop()
+    return unloaded
+
+
+async def _async_reload(hass: HomeAssistant, entry: KeepsmileConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)

@@ -1,243 +1,118 @@
-import asyncio
-from .bjled import BJLEDInstance
+"""Set-up dialog for Keepsmile lights."""
+
+from __future__ import annotations
+
 from typing import Any
 
-from bluetooth_data_tools import human_readable_name
-from homeassistant import config_entries
-from homeassistant.const import CONF_MAC
 import voluptuous as vol
-from homeassistant.helpers.device_registry import format_mac
-from homeassistant.data_entry_flow import FlowResult
-from homeassistant.core import callback
+
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
     async_discovered_service_info,
 )
-from bluetooth_sensor_state_data import BluetoothData
-from home_assistant_bluetooth import BluetoothServiceInfo
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.const import CONF_ADDRESS, CONF_NAME
+from homeassistant.core import callback
 
-from .const import DOMAIN, CONF_RESET, CONF_DELAY
-import logging
+from .const import CONF_COLOR_SCALE, CONF_DISCONNECT_DELAY, DEFAULT_DISCONNECT_DELAY, DOMAIN
+from .protocol import ColorScale, model_from_name
 
-LOGGER = logging.getLogger(__name__)
-DATA_SCHEMA = vol.Schema({("host"): str})
 
-class DeviceData(BluetoothData):
-    def __init__(self, discovery_info) -> None:
-        self._discovery = discovery_info
-        LOGGER.debug("Discovered bluetooth devices, DeviceData, : %s , %s", self._discovery.address, self._discovery.name)
-
-    def supported(self):
-        return True
-        return self._discovery.name.startswith("KS0")
-
-    def address(self):
-        return self._discovery.address
-
-    def get_device_name(self):
-        return human_readable_name(None, self._discovery.name, self._discovery.address)
-
-    def name(self):
-        return human_readable_name(None, self._discovery.name, self._discovery.address)
-
-    def rssi(self):
-        return self._discovery.rssi
-
-    def _start_update(self, service_info: BluetoothServiceInfo) -> None:
-        """Update from BLE advertisement data."""
-        LOGGER.debug("Parsing BLE advertisement data: %s", service_info)
-        
-class BJLEDFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
+class KeepsmileConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
-    CONNECTION_CLASS = config_entries.CONN_CLASS_LOCAL_POLL
 
     def __init__(self) -> None:
-        self.mac = None
-        self._device = None
-        self._instance = None
-        self.name = None
-        self._discovery_info: BluetoothServiceInfoBleak | None = None
-        self._discovered_device: DeviceData | None = None
-        self._discovered_devices = []
+        self._discovery: BluetoothServiceInfoBleak | None = None
+        self._choices: dict[str, str] = {}
 
     async def async_step_bluetooth(
         self, discovery_info: BluetoothServiceInfoBleak
-    ) -> FlowResult:
-        """Handle the bluetooth discovery step."""
-        print("step_bt")
-        LOGGER.debug("Discovered bluetooth devices, step bluetooth, : %s , %s", discovery_info.address, discovery_info.name)
+    ) -> ConfigFlowResult:
+        """A light was heard advertising."""
         await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
-        device = DeviceData(discovery_info)
-        self.context["title_placeholders"] = {"name": device.name()}
-        if device.supported():
-            self._discovered_devices.append(device)
-            return await self.async_step_bluetooth_confirm()
-        else:
+        if model_from_name(discovery_info.name) is None:
             return self.async_abort(reason="not_supported")
+        self._discovery = discovery_info
+        self.context["title_placeholders"] = {"name": discovery_info.name}
+        return await self.async_step_bluetooth_confirm()
 
     async def async_step_bluetooth_confirm(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Confirm discovery."""
-        print("step_bt_confirm")
-        LOGGER.debug("Discovered bluetooth devices, step bluetooth confirm, : %s", user_input)
+    ) -> ConfigFlowResult:
+        assert self._discovery is not None
+        if user_input is not None:
+            return self._create(self._discovery.address, self._discovery.name)
         self._set_confirm_only()
-        return await self.async_step_user()
-    
+        return self.async_show_form(
+            step_id="bluetooth_confirm",
+            description_placeholders={"name": self._discovery.name},
+        )
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle the user step to pick discovered device."""
-        print("step_user")
-        if user_input is not None and "title_placeholders" in self.context:
-            self.mac = user_input[CONF_MAC]
-            try:
-                self.name = self.context["title_placeholders"]["name"]
-            except KeyError:
-                self.name = f"KS-{self.mac}"
-            await self.async_set_unique_id(self.mac, raise_on_progress=False)
+    ) -> ConfigFlowResult:
+        """Pick from the Keepsmile lights Home Assistant can hear."""
+        if user_input is not None:
+            address = user_input[CONF_ADDRESS]
+            await self.async_set_unique_id(address, raise_on_progress=False)
             self._abort_if_unique_id_configured()
-            return await self.async_step_validate()
+            return self._create(address, self._choices[address])
 
-        current_addresses = self._async_current_ids()
-        for discovery_info in async_discovered_service_info(self.hass):
-            self.mac = discovery_info.address
-            if self.mac in current_addresses:
-                LOGGER.debug("Device %s in current_addresses", (self.mac))
-                continue
-            if (device for device in self._discovered_devices if device.address == self.mac) == ([]):
-                LOGGER.debug("Device %s in discovered_devices", (device))
-                continue
-            device = DeviceData(discovery_info)
-            if device.supported():
-                self._discovered_devices.append(device)
-        
-        if not self._discovered_devices:
-            return await self.async_step_manual()
-
-        LOGGER.debug("Discovered supported devices: %s - %s", self._discovered_devices[0].name(), self._discovered_devices[0].address())
-
-        mac_dict = { dev.address(): dev.name() for dev in self._discovered_devices }
-        return self.async_show_form(
-            step_id="user", data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_MAC): vol.In(mac_dict),
-                }
-            ),
-            errors={})
-
-    async def async_step_validate(self, user_input: "dict[str, Any] | None" = None):
-        print("step_validate")
-        if user_input is not None:
-            if "flicker" in user_input:
-                if user_input["flicker"]:
-                    return self.async_create_entry(
-                        title=self.name,
-                        data={
-                            CONF_MAC: self.mac,
-                            "name": self.name,
-                            CONF_RESET: False,
-                            CONF_DELAY: 0,
-                        },
-                    )
-                return self.async_abort(reason="cannot_validate")
-            
-            if "retry" in user_input and not user_input["retry"]:
-                return self.async_abort(reason="cannot_connect")
-
-        error = await self.toggle_light()
-
-        if error:
-            print(error.with_traceback())
-            return self.async_show_form(
-                step_id="validate", data_schema=vol.Schema(
-                    {
-                        vol.Required("retry"): bool
-                    }
-                ), errors={"base": "connect"})
-        
-        return self.async_show_form(
-            step_id="validate", data_schema=vol.Schema(
-                {
-                    vol.Required("flicker"): bool
-                }
-            ), errors={})
-
-    async def async_step_manual(self, user_input: "dict[str, Any] | None" = None):
-        print("step_manual")
-        if user_input is not None:            
-            self.mac = user_input[CONF_MAC]
-            self.name = user_input["name"]
-            await self.async_set_unique_id(format_mac(self.mac))
-            return await self.async_step_validate()
-
-        return self.async_show_form(
-            step_id="manual", data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_MAC): str,
-                    vol.Required("name"): str
-                }
-            ), errors={})
-
-    async def toggle_light(self):
-        if not self._instance:
-            self._instance = BJLEDInstance(self.mac, False, 0, self.hass)
-        try:
-            await self._instance.update()
-            await self._instance.turn_on()
-            await self._instance.set_rgb_color(rgb=(0, 150, 0), brightness=254)
-            await asyncio.sleep(1)
-            await self._instance.turn_off()
-            await asyncio.sleep(1)
-            await self._instance.turn_on()
-            await asyncio.sleep(1)
-            await self._instance.turn_off()
-        # except (Exception) as error:
-        #     return error
-        finally:
-            await self._instance.stop()
-
-    @staticmethod
-    @callback
-    def async_get_options_flow(entry: config_entries.ConfigEntry):
-        return OptionsFlowHandler(entry)
-
-class OptionsFlowHandler(config_entries.OptionsFlow):
-
-    def __init__(self, config_entry):
-        """Initialize options flow."""
-        self.config_entry = config_entry
-
-    async def async_step_init(self, _user_input=None):
-        """Manage the options."""
-        return await self.async_step_user()
-    
-    async def async_step_user(self, user_input=None):
-        """Handle a flow initialized by the user."""
-        errors = {}
-        default_delay = self.config_entry.options.get(
-            CONF_DELAY, self.config_entry.data.get(CONF_DELAY, 0)
-        )
-        default_reset = self.config_entry.options.get(
-            CONF_RESET, self.config_entry.data.get(CONF_RESET, False)
-        )
-        if user_input is not None:
-            return self.async_create_entry(
-                title="",
-                data={
-                    CONF_RESET: default_reset,
-                    CONF_DELAY: user_input[CONF_DELAY],
-                },
-            )
-
+        configured = self._async_current_ids(include_ignore=False)
+        self._choices = {
+            info.address: info.name
+            for info in async_discovered_service_info(self.hass, connectable=True)
+            if info.address not in configured and model_from_name(info.name)
+        }
+        if not self._choices:
+            return self.async_abort(reason="no_devices_found")
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_DELAY, default=default_delay): vol.All(
-                        vol.Coerce(int), vol.Range(min=0, max=3600)
+                    vol.Required(CONF_ADDRESS): vol.In(
+                        {addr: f"{name} ({addr})" for addr, name in self._choices.items()}
                     )
                 }
-            ), errors=errors
+            ),
+        )
+
+    def _create(self, address: str, name: str) -> ConfigFlowResult:
+        return self.async_create_entry(
+            title=name, data={CONF_ADDRESS: address, CONF_NAME: name}
+        )
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return KeepsmileOptionsFlow()
+
+
+class KeepsmileOptionsFlow(OptionsFlow):
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        options = self.config_entry.options
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_DISCONNECT_DELAY,
+                        default=options.get(CONF_DISCONNECT_DELAY, DEFAULT_DISCONNECT_DELAY),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=3600)),
+                    vol.Required(
+                        CONF_COLOR_SCALE,
+                        default=options.get(CONF_COLOR_SCALE, ColorScale.APP.value),
+                    ): vol.In(
+                        {
+                            ColorScale.APP.value: "App format (colour 0-255, brightness 0-100)",
+                            ColorScale.LEGACY.value: "Legacy format (colour 0-100, brightness 0-254)",
+                        }
+                    ),
+                }
+            ),
         )
