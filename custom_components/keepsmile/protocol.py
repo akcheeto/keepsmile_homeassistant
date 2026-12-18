@@ -70,6 +70,10 @@ class Model:
     service_uuid: str
     write_uuid: str
 
+    def handshake(self) -> list[bytes]:
+        """Sent right after connecting, as the official app does."""
+        return []
+
     def power(self, on: bool) -> list[bytes]:
         raise NotImplementedError
 
@@ -85,6 +89,11 @@ class Model:
 
 
 class KS03New(Model):
+    def handshake(self) -> list[bytes]:
+        # The app sends this first on every connection. Without it some
+        # controllers drop the link after a few seconds.
+        return [bytes([0x5F, 0x01, 0x00, 0xF5])]
+
     def power(self, on: bool) -> list[bytes]:
         return [bytes([0x5B, 0xF0 if on else 0x0F, 0x00, 0xB5])]
 

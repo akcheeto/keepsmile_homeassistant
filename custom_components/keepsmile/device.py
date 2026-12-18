@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 import contextlib
 import logging
+import time
 
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.device import BLEDevice
@@ -34,6 +35,11 @@ _LOGGER = logging.getLogger(__name__)
 SEND_EXCEPTIONS = (BleakError, BleakNotFoundError, ConnectionError, TimeoutError, *BLEAK_RETRY_EXCEPTIONS)
 RECONNECT_MIN_DELAY = 2
 RECONNECT_MAX_DELAY = 300
+# A connection that lasts less than this is churn, not recovery: keep backing off.
+STABLE_CONNECTION_SECONDS = 30
+# Cheap controllers drop a packet that lands while they are still handling the
+# previous one (power-on, then colour, sent together left lights off).
+PACKET_GAP_SECONDS = 0.1
 
 
 class KeepsmileDevice:
@@ -70,6 +76,7 @@ class KeepsmileDevice:
         self._disconnect_timer: asyncio.TimerHandle | None = None
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_delay = RECONNECT_MIN_DELAY
+        self._connected_at = 0.0
         self._stopped = False
         self._listeners: list[Callable[[], None]] = []
 
@@ -156,11 +163,7 @@ class KeepsmileDevice:
             for attempt in (1, 2):
                 try:
                     await self._ensure_connected()
-                    assert self._client is not None and self._char is not None
-                    response = "write-without-response" not in self._char.properties
-                    for packet in packets:
-                        _LOGGER.debug("%s: send %s", self.name, packet.hex(" "))
-                        await self._client.write_gatt_char(self._char, packet, response=response)
+                    await self._write(packets)
                     break
                 except SEND_EXCEPTIONS as err:
                     _LOGGER.debug("%s: send attempt %s failed: %s", self.name, attempt, err)
@@ -168,6 +171,17 @@ class KeepsmileDevice:
                     if attempt == 2:
                         raise
             self._arm_disconnect_timer()
+
+    async def _write(self, packets: list[bytes]) -> None:
+        """Write packets one at a time. Caller holds self._lock and is connected."""
+        assert self._client is not None and self._char is not None
+        # Prefer acknowledged writes so each packet is confirmed before the next.
+        response = "write" in self._char.properties
+        for index, packet in enumerate(packets):
+            if index:
+                await asyncio.sleep(PACKET_GAP_SECONDS)
+            _LOGGER.debug("%s: send %s", self.name, packet.hex(" "))
+            await self._client.write_gatt_char(self._char, packet, response=response)
 
     # ---- connection --------------------------------------------------------
 
@@ -210,8 +224,15 @@ class KeepsmileDevice:
         self._model = model
         self._client = client
         self._char = char
-        self._reconnect_delay = RECONNECT_MIN_DELAY
-        _LOGGER.debug("%s: connected as %s", self.name, model.key)
+        self._connected_at = time.monotonic()
+        _LOGGER.debug(
+            "%s: connected as %s (write props: %s)", self.name, model.key, ",".join(char.properties)
+        )
+        if handshake := model.handshake():
+            try:
+                await self._write(handshake)
+            except SEND_EXCEPTIONS as err:
+                _LOGGER.debug("%s: handshake failed: %s", self.name, err)
         self._notify()
 
     async def connect(self) -> None:
@@ -249,10 +270,13 @@ class KeepsmileDevice:
             return  # callback from a client we already replaced
         self._client = None
         self._char = None
+        lasted = time.monotonic() - self._connected_at
+        if lasted >= STABLE_CONNECTION_SECONDS:
+            self._reconnect_delay = RECONNECT_MIN_DELAY
         if self._expected_disconnect:
             self._expected_disconnect = False
         else:
-            _LOGGER.debug("%s: disconnected unexpectedly", self.name)
+            _LOGGER.debug("%s: disconnected unexpectedly after %.0fs", self.name, lasted)
             self._schedule_reconnect()
         self._notify()
 

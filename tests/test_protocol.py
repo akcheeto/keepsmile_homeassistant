@@ -15,6 +15,11 @@ def h(packets):
     return [x.hex(" ").upper() for x in packets]
 
 
+def test_handshake():
+    assert h(p.KS03_NEW.handshake()) == ["5F 01 00 F5"]
+    assert p.KS03_OLD.handshake() == []
+
+
 def test_new_power():
     assert h(p.KS03_NEW.power(True)) == ["5B F0 00 B5"]
     assert h(p.KS03_NEW.power(False)) == ["5B 0F 00 B5"]
