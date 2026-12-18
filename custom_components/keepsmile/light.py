@@ -34,11 +34,15 @@ async def async_setup_entry(
 
 
 class KeepsmileLight(RestoreEntity, LightEntity):
-    """The lights never report back, so the state shown is the last one sent."""
+    """The lights never report back, so the state shown is the last one sent.
+
+    assumed_state stays False on purpose: with it set, Home Assistant shows
+    separate On and Off buttons instead of a single toggle.
+    """
 
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_assumed_state = True
+    _attr_assumed_state = False
     _attr_should_poll = False
     _attr_color_mode = ColorMode.RGB
     _attr_supported_color_modes = {ColorMode.RGB}

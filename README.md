@@ -18,7 +18,8 @@ Other KS models use other protocols and are not discovered.
 
 Each light gets on/off, brightness, RGB colour, and six built-in scenes (jump,
 fade, flash, auto). The lights never report their state, so Home Assistant
-shows the last state it sent (`assumed_state`) and restores it after a restart.
+shows the last state it sent and restores it after a restart. (It does not set
+`assumed_state`, which would swap the toggle for separate On/Off buttons.)
 
 ## Install
 
