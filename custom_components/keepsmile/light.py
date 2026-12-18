@@ -106,6 +106,7 @@ class KeepsmileLight(RestoreEntity, LightEntity):
 
     @callback
     def _seen(self, _info: bluetooth.BluetoothServiceInfoBleak, _change: bluetooth.BluetoothChange) -> None:
+        self._device.advertisement_seen()
         # Advertisements arrive every second or so; only write on a change.
         if not self._was_available:
             self._was_available = True

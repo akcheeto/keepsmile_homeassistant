@@ -256,6 +256,18 @@ class KeepsmileDevice:
             self._schedule_reconnect()
         self._notify()
 
+    @callback
+    def advertisement_seen(self) -> None:
+        """The light is advertising, so nothing else holds it. In always-connected
+        mode, take it now rather than waiting for the next command. This also
+        recovers a light the phone app held while Home Assistant started."""
+        if self._stopped or self._disconnect_delay > 0 or self.connected:
+            return
+        if self._reconnect_task and not self._reconnect_task.done():
+            return
+        self._reconnect_delay = 0
+        self._schedule_reconnect()
+
     def _schedule_reconnect(self) -> None:
         """In always-connected mode, reconnect with backoff so a light that is
         unplugged does not keep the adapter busy."""
@@ -270,7 +282,9 @@ class KeepsmileDevice:
     async def _reconnect_loop(self) -> None:
         while not self._stopped and not self.connected:
             await asyncio.sleep(self._reconnect_delay)
-            self._reconnect_delay = min(self._reconnect_delay * 2, RECONNECT_MAX_DELAY)
+            self._reconnect_delay = min(
+                max(self._reconnect_delay * 2, RECONNECT_MIN_DELAY), RECONNECT_MAX_DELAY
+            )
             if not bluetooth.async_address_present(self._hass, self.address, connectable=True):
                 continue
             try:
